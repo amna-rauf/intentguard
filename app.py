@@ -1,7 +1,10 @@
 import sqlite3
 from pathlib import Path
 
+import pandas as pd
 import streamlit as st
+
+from core.pipeline import process_request
 
 DB_PATH = Path(__file__).parent / "database" / "intentguard.db"
 TABLES = ("customers", "products", "orders")
@@ -144,19 +147,30 @@ if "history" not in st.session_state:
 request = st.text_input("What would you like to know about your business?")
 
 if st.button("Analyze Request"):
-    if request.strip():
-        st.session_state.history.append(request)
-    else:
+    if not request.strip():
         st.warning("Please enter a request.")
+    else:
+        with st.spinner("INTENTGUARD is checking your request..."):
+            outcome = process_request(request.strip())
+        st.session_state.history.append((request.strip(), outcome))
 
 st.divider()
 st.subheader("Conversation")
 
 if st.session_state.history:
-    for item in reversed(st.session_state.history):
-        st.chat_message("user").write(item)
-        st.chat_message("assistant").write(
-            "Request received. The AI agents will answer this in the next packets."
-        )
+    for question, outcome in reversed(st.session_state.history):
+        st.chat_message("user").write(question)
+        with st.chat_message("assistant"):
+            status = outcome["status"]
+            if status == "allow":
+                st.write(outcome["message"])
+                table = pd.DataFrame(outcome["rows"], columns=outcome["columns"])
+                st.dataframe(table, width="stretch")
+            elif status == "block":
+                st.error(outcome["message"])
+            elif status == "clarify":
+                st.warning(outcome["message"])
+            else:
+                st.info(outcome["message"])
 else:
     st.info("No requests yet. Try: Show me products with low stock.")
