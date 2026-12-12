@@ -9,6 +9,11 @@ from core.pipeline import process_request
 DB_PATH = Path(__file__).parent / "database" / "intentguard.db"
 TABLES = ("customers", "products", "orders")
 SHIELD = "M60 8 L104 24 V58 C104 84 84 104 60 114 C36 104 16 84 16 58 V24 Z"
+SUGGESTIONS = [
+    "Show me products with low stock",
+    "Which customers have unpaid orders?",
+    "What are my best sellers?",
+]
 
 st.set_page_config(page_title="INTENTGUARD", page_icon="🛡️", layout="wide")
 
@@ -35,49 +40,47 @@ CSS = """
 .pill.ok { background: #FFFFFF; color: #1E3A8A; }
 .pill.bad { background: #0B1B3A; color: #FFFFFF; }
 
-/* Hero card */
-.hero {
-    display: flex; align-items: center; gap: 24px;
+/* Slim header */
+.topbar {
+    display: flex; align-items: center; gap: 14px;
+    padding: 10px 18px; margin-bottom: 18px;
     background: linear-gradient(135deg, #FFFFFF, #DBEAFE);
-    border-radius: 28px; padding: 24px 32px; margin-bottom: 24px;
-    transform: perspective(1000px) rotateX(2deg);
-    box-shadow: 0 1px 0 #FFFFFF inset, 0 8px 0 -2px #BFDBFE,
-                0 28px 40px -12px rgba(29,78,216,0.4);
+    border-radius: 20px;
+    box-shadow: 0 6px 0 -2px #BFDBFE, 0 18px 28px -12px rgba(29,78,216,0.35);
 }
-.hero-title {
-    font-size: 3rem; font-weight: 900; letter-spacing: 4px; line-height: 1.1;
+.top-title {
+    font-size: 1.6rem; font-weight: 900; letter-spacing: 3px; line-height: 1.1;
     background: linear-gradient(180deg, #3B82F6, #1E3A8A);
     -webkit-background-clip: text; -webkit-text-fill-color: transparent;
 }
-.hero-sub { color: #3B4F7A; font-size: 1.1rem; margin-top: 6px; }
+.top-sub { color: #3B4F7A; font-size: 0.9rem; }
 
-/* Input */
-.stTextInput input {
-    border: 2px solid #BFDBFE; border-radius: 14px; padding: 12px;
-    box-shadow: inset 0 3px 6px rgba(30,58,138,0.08);
-}
-.stTextInput input:focus { border-color: #1D4ED8; }
-
-/* 3D button */
+/* Buttons */
 .stButton > button {
     background: linear-gradient(180deg, #3B82F6, #1D4ED8);
     color: #FFFFFF; border: none; border-radius: 14px;
-    padding: 10px 28px; font-weight: 700; letter-spacing: 1px;
-    box-shadow: 0 6px 0 #1E3A8A, 0 14px 22px rgba(30,58,138,0.35);
+    padding: 10px 20px; font-weight: 700;
+    box-shadow: 0 5px 0 #1E3A8A, 0 12px 18px rgba(30,58,138,0.3);
     transition: all 0.1s ease;
 }
 .stButton > button:hover { transform: translateY(-2px); color: #FFFFFF; }
 .stButton > button:active {
-    transform: translateY(5px);
+    transform: translateY(4px);
     box-shadow: 0 1px 0 #1E3A8A, 0 4px 8px rgba(30,58,138,0.35);
 }
 
-/* Chat bubbles */
+/* Chat bubbles: assistant on the left, user on the right */
 [data-testid="stChatMessage"] {
-    background: #FFFFFF; border-left: 6px solid #1D4ED8;
-    border-radius: 16px; margin-bottom: 10px;
-    box-shadow: 0 8px 18px rgba(29,78,216,0.15);
+    background: #FFFFFF; border: 1px solid #DBEAFE;
+    border-radius: 18px; padding: 14px 18px; margin: 0 12% 14px 0;
+    box-shadow: 0 6px 16px rgba(29,78,216,0.10);
 }
+[data-testid="stChatMessage"]:has(.user-marker) {
+    flex-direction: row-reverse; text-align: right;
+    margin: 0 0 14px 25%;
+    background: linear-gradient(180deg, #3B82F6, #1D4ED8); border: none;
+}
+[data-testid="stChatMessage"]:has(.user-marker) * { color: #FFFFFF; }
 </style>
 """
 st.markdown(CSS, unsafe_allow_html=True)
@@ -114,6 +117,45 @@ def get_count(table):
     return count
 
 
+def show_outcome(outcome):
+    status = outcome["status"]
+    if status == "allow":
+        st.write(outcome["message"])
+        table = pd.DataFrame(outcome["rows"], columns=outcome["columns"])
+        st.dataframe(table, width="stretch")
+    elif status == "block":
+        st.error(outcome["message"])
+    elif status == "clarify":
+        st.warning(outcome["message"])
+    else:
+        st.info(outcome["message"])
+
+
+def render_user(text):
+    with st.chat_message("user"):
+        st.markdown('<span class="user-marker"></span>', unsafe_allow_html=True)
+        st.write(text)
+
+
+def render_message(msg):
+    if msg["role"] == "user":
+        render_user(msg["content"])
+    else:
+        with st.chat_message("assistant", avatar="🛡️"):
+            show_outcome(msg["outcome"])
+
+
+def set_pending(text):
+    st.session_state.pending = text
+
+
+def new_chat():
+    st.session_state.messages = []
+
+
+if "messages" not in st.session_state:
+    st.session_state.messages = []
+
 db_connected = DB_PATH.exists()
 
 # ---------- Sidebar ----------
@@ -123,6 +165,7 @@ with st.sidebar:
         '<div class="side-name">INTENTGUARD</div></div>',
         unsafe_allow_html=True,
     )
+    st.button("＋ New chat", on_click=new_chat)
     if db_connected:
         st.markdown('<div class="pill ok">● Database connected</div>', unsafe_allow_html=True)
         st.metric("Customers", get_count("customers"))
@@ -132,45 +175,39 @@ with st.sidebar:
         st.markdown('<div class="pill bad">● Database not found</div>', unsafe_allow_html=True)
         st.write("Run: python database/seed.py")
 
-# ---------- Main page ----------
+# ---------- Header ----------
 st.markdown(
-    f'<div class="hero">{logo_svg(120, "m")}<div>'
-    '<div class="hero-title">INTENTGUARD</div>'
-    '<div class="hero-sub">Understand your business. Verify before you act.</div>'
+    f'<div class="topbar">{logo_svg(48, "m")}<div>'
+    '<div class="top-title">INTENTGUARD</div>'
+    '<div class="top-sub">Understand your business. Verify before you act.</div>'
     "</div></div>",
     unsafe_allow_html=True,
 )
 
-if "history" not in st.session_state:
-    st.session_state.history = []
+# ---------- Chat ----------
+typed = st.chat_input("Ask about your business...")
+pending = st.session_state.pop("pending", None)
+text = (typed or pending or "").strip()
 
-request = st.text_input("What would you like to know about your business?")
+for msg in st.session_state.messages:
+    render_message(msg)
 
-if st.button("Analyze Request"):
-    if not request.strip():
-        st.warning("Please enter a request.")
-    else:
+if not st.session_state.messages and not text:
+    with st.chat_message("assistant", avatar="🛡️"):
+        st.write(
+            "Hi! I'm INTENTGUARD. Ask me about your stock, orders, sales or "
+            "customers in plain language. I only read data, and I check every "
+            "request before I act."
+        )
+    cols = st.columns(len(SUGGESTIONS))
+    for col, suggestion in zip(cols, SUGGESTIONS):
+        col.button(suggestion, on_click=set_pending, args=(suggestion,))
+
+if text:
+    render_user(text)
+    with st.chat_message("assistant", avatar="🛡️"):
         with st.spinner("INTENTGUARD is checking your request..."):
-            outcome = process_request(request.strip())
-        st.session_state.history.append((request.strip(), outcome))
-
-st.divider()
-st.subheader("Conversation")
-
-if st.session_state.history:
-    for question, outcome in reversed(st.session_state.history):
-        st.chat_message("user").write(question)
-        with st.chat_message("assistant"):
-            status = outcome["status"]
-            if status == "allow":
-                st.write(outcome["message"])
-                table = pd.DataFrame(outcome["rows"], columns=outcome["columns"])
-                st.dataframe(table, width="stretch")
-            elif status == "block":
-                st.error(outcome["message"])
-            elif status == "clarify":
-                st.warning(outcome["message"])
-            else:
-                st.info(outcome["message"])
-else:
-    st.info("No requests yet. Try: Show me products with low stock.")
+            outcome = process_request(text)
+        show_outcome(outcome)
+    st.session_state.messages.append({"role": "user", "content": text})
+    st.session_state.messages.append({"role": "assistant", "outcome": outcome})
