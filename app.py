@@ -1,213 +1,950 @@
+
+import json
 import sqlite3
 from pathlib import Path
+from datetime import datetime
 
 import pandas as pd
 import streamlit as st
 
 from core.pipeline import process_request
 
-DB_PATH = Path(__file__).parent / "database" / "intentguard.db"
+
+# =========================================================
+# 1. CONFIGURATION
+# =========================================================
+
+BASE_DIR = Path(__file__).parent
+DB_PATH = BASE_DIR / "database" / "intentguard.db"
+AUDIT_PATH = BASE_DIR / "logs" / "audit.jsonl"
+
 TABLES = ("customers", "products", "orders")
-SHIELD = "M60 8 L104 24 V58 C104 84 84 104 60 114 C36 104 16 84 16 58 V24 Z"
+
 SUGGESTIONS = [
     "Show me products with low stock",
-    "Which customers have unpaid orders?",
     "What are my best sellers?",
+    "Show unpaid orders",
+    "Show sales this month",
 ]
 
-st.set_page_config(page_title="INTENTGUARD", page_icon="🛡️", layout="wide")
+st.set_page_config(
+    page_title="INTENTGUARD | AI Business Security",
+    page_icon="🛡️",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
+
+
+# =========================================================
+# 2. THEME AND STYLING
+# =========================================================
 
 CSS = """
 <style>
-.stApp { background: linear-gradient(180deg, #FFFFFF 0%, #EFF6FF 100%); }
 
-/* Sidebar */
+@import url(
+    'https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&display=swap'
+);
+
+html, body, [class*="css"] {
+    font-family: 'DM Sans', sans-serif;
+}
+
+.stApp {
+    background: #F4F7FC;
+    color: #17243B;
+}
+
+[data-testid="stHeader"] {
+    background: transparent;
+}
+
+.block-container {
+    max-width: 1450px;
+    padding-top: 1.8rem;
+    padding-bottom: 2.5rem;
+}
+
+/* SIDEBAR */
+
 [data-testid="stSidebar"] {
-    background: linear-gradient(180deg, #1D4ED8 0%, #172554 100%);
+    background-color: #101D35 !important;
+    border-right: 1px solid #263957;
 }
-[data-testid="stSidebar"] p, [data-testid="stSidebar"] code { color: #FFFFFF; }
-[data-testid="stSidebar"] [data-testid="stMetric"] {
-    background: rgba(255,255,255,0.12);
-    border: 1px solid rgba(255,255,255,0.3);
-    box-shadow: 0 6px 0 rgba(0,0,0,0.18);
-}
-[data-testid="stSidebar"] [data-testid="stMetricLabel"] *,
-[data-testid="stSidebar"] [data-testid="stMetricValue"] { color: #FFFFFF; }
-.side-logo { text-align: center; margin-bottom: 12px; }
-.side-name { color: #FFFFFF; font-weight: 800; letter-spacing: 3px; margin-top: 4px; }
-.pill { display: inline-block; padding: 6px 14px; border-radius: 999px;
-        font-weight: 600; font-size: 0.85rem; margin: 8px 0; }
-.pill.ok { background: #FFFFFF; color: #1E3A8A; }
-.pill.bad { background: #0B1B3A; color: #FFFFFF; }
 
-/* Slim header */
-.topbar {
-    display: flex; align-items: center; gap: 14px;
-    padding: 10px 18px; margin-bottom: 18px;
-    background: linear-gradient(135deg, #FFFFFF, #DBEAFE);
+[data-testid="stSidebar"] > div:first-child {
+    background-color: #101D35 !important;
+}
+
+[data-testid="stSidebar"] p,
+[data-testid="stSidebar"] span,
+[data-testid="stSidebar"] label {
+    color: #E7EEFA;
+}
+
+[data-testid="stSidebar"] [data-testid="stMetricLabel"] {
+    color: #AFC3E0 !important;
+}
+
+[data-testid="stSidebar"] [data-testid="stMetricValue"] {
+    color: #FFFFFF !important;
+}
+
+[data-testid="stSidebar"] button {
+    color: #FFFFFF !important;
+    background-color: #1B3559 !important;
+    border: 1px solid #42618A !important;
+    border-radius: 10px !important;
+}
+
+[data-testid="stSidebar"] button:hover {
+    background-color: #284A78 !important;
+    border-color: #6EA7F5 !important;
+}
+
+[data-testid="stSidebar"] hr {
+    border-color: #304766 !important;
+}
+
+/* BRAND */
+
+.brand {
+    padding: 12px 4px 25px 4px;
+}
+
+.brand-icon {
+    font-size: 38px;
+}
+
+.brand-name {
+    font-size: 23px;
+    font-weight: 800;
+    letter-spacing: 3px;
+    color: #FFFFFF !important;
+}
+
+.brand-caption {
+    font-size: 12px;
+    margin-top: 6px;
+    color: #AFC3E0 !important;
+}
+
+.section-label {
+    font-size: 11px;
+    font-weight: 800;
+    letter-spacing: 2px;
+    color: #91A9CC !important;
+    margin: 22px 0 10px 0;
+}
+
+/* SYSTEM STATUS */
+
+.st-key-system_status_card {
+    background-color: #1B3559 !important;
+    border: 1px solid #42618A !important;
+    border-radius: 10px !important;
+    padding: 12px 14px !important;
+    margin-top: 8px !important;
+}
+
+.st-key-system_status_card p {
+    color: #FFFFFF !important;
+    font-size: 13px !important;
+}
+
+.st-key-system_status_card [data-testid="stCaptionContainer"] p {
+    color: #C5D5EA !important;
+    font-size: 11px !important;
+}
+
+/* HERO */
+
+.hero {
+    background: linear-gradient(115deg, #142747, #24569C);
     border-radius: 20px;
-    box-shadow: 0 6px 0 -2px #BFDBFE, 0 18px 28px -12px rgba(29,78,216,0.35);
+    padding: 27px 30px;
+    color: #FFFFFF;
+    margin-bottom: 25px;
+    box-shadow: 0 10px 30px rgba(22,54,103,.12);
 }
-.top-title {
-    font-size: 1.6rem; font-weight: 900; letter-spacing: 3px; line-height: 1.1;
-    background: linear-gradient(180deg, #3B82F6, #1E3A8A);
-    -webkit-background-clip: text; -webkit-text-fill-color: transparent;
-}
-.top-sub { color: #3B4F7A; font-size: 0.9rem; }
 
-/* Buttons */
+.hero-title {
+    font-size: 28px;
+    font-weight: 800;
+    color: #FFFFFF;
+}
+
+.hero-sub {
+    color: #D0E0F6;
+    font-size: 14px;
+    margin-top: 7px;
+}
+
+.hero-tag {
+    display: inline-block;
+    background: rgba(255,255,255,.12);
+    border: 1px solid rgba(255,255,255,.2);
+    padding: 8px 13px;
+    border-radius: 20px;
+    font-size: 11px;
+    margin-top: 16px;
+    color: #FFFFFF;
+}
+
+/* KPI CARDS */
+
+.kpi {
+    background: #FFFFFF;
+    border: 1px solid #E3EAF4;
+    border-radius: 15px;
+    padding: 18px 20px;
+    min-height: 125px;
+    box-shadow: 0 4px 14px rgba(30,55,90,.035);
+}
+
+.kpi-label {
+    color: #71819A;
+    font-size: 12px;
+    font-weight: 700;
+}
+
+.kpi-value {
+    color: #172D50;
+    font-size: 30px;
+    font-weight: 800;
+    margin-top: 10px;
+}
+
+.kpi-note {
+    color: #8493A8;
+    font-size: 11px;
+    margin-top: 3px;
+}
+
+/* BUTTONS */
+
 .stButton > button {
-    background: linear-gradient(180deg, #3B82F6, #1D4ED8);
-    color: #FFFFFF; border: none; border-radius: 14px;
-    padding: 10px 20px; font-weight: 700;
-    box-shadow: 0 5px 0 #1E3A8A, 0 12px 18px rgba(30,58,138,0.3);
-    transition: all 0.1s ease;
-}
-.stButton > button:hover { transform: translateY(-2px); color: #FFFFFF; }
-.stButton > button:active {
-    transform: translateY(4px);
-    box-shadow: 0 1px 0 #1E3A8A, 0 4px 8px rgba(30,58,138,0.35);
+    border-radius: 10px;
+    font-weight: 700;
+    min-height: 42px;
+    border: 1px solid #DCE6F4;
 }
 
-/* Chat bubbles: assistant on the left, user on the right */
+.stButton > button[kind="primary"] {
+    background: #2459A6;
+    border: 1px solid #2459A6;
+    color: #FFFFFF;
+}
+
+.stButton > button[kind="primary"]:hover {
+    background: #19477F;
+    border-color: #19477F;
+}
+
+/* CHAT */
+
 [data-testid="stChatMessage"] {
-    background: #FFFFFF; border: 1px solid #DBEAFE;
-    border-radius: 18px; padding: 14px 18px; margin: 0 12% 14px 0;
-    box-shadow: 0 6px 16px rgba(29,78,216,0.10);
+    border: 1px solid #DCE6F4;
+    border-radius: 15px;
+    background: #FFFFFF;
+    padding: 16px;
+    margin-bottom: 13px;
 }
-[data-testid="stChatMessage"]:has(.user-marker) {
-    flex-direction: row-reverse; text-align: right;
-    margin: 0 0 14px 25%;
-    background: linear-gradient(180deg, #3B82F6, #1D4ED8); border: none;
+
+[data-testid="stChatMessageContent"] {
+    color: #243650;
 }
-[data-testid="stChatMessage"]:has(.user-marker) * { color: #FFFFFF; }
+
+[data-testid="stChatInput"] {
+    border-radius: 14px;
+}
+
+/* CHAT INTRO */
+
+.chat-welcome {
+    background: #FFFFFF;
+    border: 1px solid #DFE8F5;
+    border-radius: 18px;
+    padding: 28px;
+    margin: 15px 0 22px 0;
+}
+
+.chat-welcome h2 {
+    color: #19365D;
+    font-size: 25px;
+    margin-bottom: 8px;
+}
+
+.chat-welcome p {
+    color: #71819A;
+    font-size: 14px;
+}
+
+/* CHAT LABEL */
+
+.assistant-label {
+    color: #2459A6;
+    font-weight: 800;
+    font-size: 12px;
+    letter-spacing: 1px;
+    margin-bottom: 7px;
+}
+
+/* TABS */
+
+.stTabs [data-baseweb="tab-list"] {
+    gap: 18px;
+    border-bottom: 1px solid #E1E8F2;
+}
+
+.stTabs [data-baseweb="tab"] {
+    font-weight: 700;
+    color: #71819A;
+}
+
+.stTabs [aria-selected="true"] {
+    color: #2459A6;
+}
+
+/* TABLES */
+
+[data-testid="stDataFrame"] {
+    border: 1px solid #E3EAF4;
+    border-radius: 12px;
+    overflow: hidden;
+}
+
+/* FOOTER */
+
+footer {
+    visibility: hidden;
+}
+
+@media (max-width: 768px) {
+    .block-container {
+        padding: 1rem;
+    }
+
+    .hero-title {
+        font-size: 21px;
+    }
+}
+
 </style>
 """
+
 st.markdown(CSS, unsafe_allow_html=True)
 
 
-def logo_svg(size=110, uid="a"):
-    return (
-        f'<svg width="{size}" height="{size}" viewBox="0 0 120 120" xmlns="http://www.w3.org/2000/svg">'
-        "<defs>"
-        f'<linearGradient id="sh{uid}" x1="0" y1="0" x2="1" y2="1">'
-        '<stop offset="0%" stop-color="#60A5FA"/>'
-        '<stop offset="55%" stop-color="#1D4ED8"/>'
-        '<stop offset="100%" stop-color="#172554"/>'
-        "</linearGradient>"
-        f'<filter id="dr{uid}" x="-20%" y="-20%" width="140%" height="150%">'
-        '<feDropShadow dx="0" dy="8" stdDeviation="6" flood-color="#172554" flood-opacity="0.45"/>'
-        "</filter>"
-        "</defs>"
-        f'<path d="{SHIELD}" fill="url(#sh{uid})" filter="url(#dr{uid})"/>'
-        '<path d="M60 8 L16 24 V58 C16 84 36 104 60 114 Z" fill="#FFFFFF" fill-opacity="0.14"/>'
-        f'<path d="{SHIELD}" fill="none" stroke="#FFFFFF" stroke-opacity="0.6" stroke-width="2.5"/>'
-        '<path d="M40 60 L54 74 L82 44" fill="none" stroke="#FFFFFF" stroke-width="10" '
-        'stroke-linecap="round" stroke-linejoin="round"/>'
-        "</svg>"
-    )
+# =========================================================
+# 3. SESSION STATE
+# =========================================================
 
-
-def get_count(table):
-    if table not in TABLES:
-        raise ValueError("Unknown table")
-    conn = sqlite3.connect(DB_PATH)
-    count = conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
-    conn.close()
-    return count
-
-
-def show_outcome(outcome):
-    status = outcome["status"]
-    if status == "allow":
-        st.write(outcome["message"])
-        table = pd.DataFrame(outcome["rows"], columns=outcome["columns"])
-        st.dataframe(table, width="stretch")
-    elif status == "block":
-        st.error(outcome["message"])
-    elif status == "clarify":
-        st.warning(outcome["message"])
-    else:
-        st.info(outcome["message"])
-
-
-def render_user(text):
-    with st.chat_message("user"):
-        st.markdown('<span class="user-marker"></span>', unsafe_allow_html=True)
-        st.write(text)
-
-
-def render_message(msg):
-    if msg["role"] == "user":
-        render_user(msg["content"])
-    else:
-        with st.chat_message("assistant", avatar="🛡️"):
-            show_outcome(msg["outcome"])
-
-
-def set_pending(text):
-    st.session_state.pending = text
-
-
-def new_chat():
-    st.session_state.messages = []
-
+if "page" not in st.session_state:
+    st.session_state.page = "dashboard"
 
 if "messages" not in st.session_state:
     st.session_state.messages = []
 
-db_connected = DB_PATH.exists()
+if "pending_prompt" not in st.session_state:
+    st.session_state.pending_prompt = None
 
-# ---------- Sidebar ----------
-with st.sidebar:
-    st.markdown(
-        f'<div class="side-logo">{logo_svg(70, "s")}'
-        '<div class="side-name">INTENTGUARD</div></div>',
-        unsafe_allow_html=True,
-    )
-    st.button("＋ New chat", on_click=new_chat)
-    if db_connected:
-        st.markdown('<div class="pill ok">● Database connected</div>', unsafe_allow_html=True)
-        st.metric("Customers", get_count("customers"))
-        st.metric("Products", get_count("products"))
-        st.metric("Orders", get_count("orders"))
-    else:
-        st.markdown('<div class="pill bad">● Database not found</div>', unsafe_allow_html=True)
-        st.write("Run: python database/seed.py")
 
-# ---------- Header ----------
-st.markdown(
-    f'<div class="topbar">{logo_svg(48, "m")}<div>'
-    '<div class="top-title">INTENTGUARD</div>'
-    '<div class="top-sub">Understand your business. Verify before you act.</div>'
-    "</div></div>",
-    unsafe_allow_html=True,
+def open_conversation():
+    st.session_state.page = "conversation"
+
+
+def new_conversation():
+    st.session_state.messages = []
+    st.session_state.pending_prompt = None
+    st.session_state.page = "conversation"
+
+
+def open_dashboard():
+    st.session_state.page = "dashboard"
+
+
+def submit_suggestion(prompt):
+    st.session_state.pending_prompt = prompt
+    st.session_state.page = "conversation"
+
+
+# =========================================================
+# 4. DATABASE FUNCTIONS
+# =========================================================
+
+def get_connection():
+    if not DB_PATH.exists():
+        raise FileNotFoundError("Database file not found.")
+
+    uri = DB_PATH.resolve().as_uri() + "?mode=ro"
+    return sqlite3.connect(uri, uri=True)
+
+
+def get_count(table):
+    if table not in TABLES:
+        return 0
+
+    try:
+        with get_connection() as conn:
+            return conn.execute(
+                f"SELECT COUNT(*) FROM {table}"
+            ).fetchone()[0]
+
+    except Exception as error:
+        print(f"[DATABASE COUNT ERROR] {error}")
+        return 0
+
+
+def get_table_data(table):
+    if table not in TABLES:
+        return pd.DataFrame()
+
+    try:
+        with get_connection() as conn:
+            return pd.read_sql_query(
+                f"SELECT * FROM {table} LIMIT 100",
+                conn,
+            )
+
+    except Exception as error:
+        print(f"[DATABASE TABLE ERROR] {error}")
+        return pd.DataFrame()
+
+
+def database_connected():
+    try:
+        with get_connection() as conn:
+            conn.execute("SELECT 1")
+        return True
+
+    except Exception:
+        return False
+
+
+# =========================================================
+# 5. AUDIT FUNCTIONS
+# =========================================================
+
+def load_audit_events():
+    events = []
+
+    if not AUDIT_PATH.exists():
+        return events
+
+    try:
+        with open(AUDIT_PATH, "r", encoding="utf-8") as file:
+            for line in file:
+                try:
+                    events.append(json.loads(line))
+                except json.JSONDecodeError:
+                    continue
+
+    except OSError:
+        return []
+
+    return events[-200:]
+
+
+# =========================================================
+# 6. SYSTEM DATA
+# =========================================================
+
+db_ok = database_connected()
+
+customers = get_count("customers")
+products = get_count("products")
+orders = get_count("orders")
+
+audit_events = load_audit_events()
+
+security_events = [
+    event for event in audit_events
+    if event.get("event_type") == "security_decision"
+]
+
+execution_events = [
+    event for event in audit_events
+    if event.get("event_type") == "query_execution"
+]
+
+allowed = sum(
+    1 for event in security_events
+    if event.get("decision") == "allow"
 )
 
-# ---------- Chat ----------
-typed = st.chat_input("Ask about your business...")
-pending = st.session_state.pop("pending", None)
-text = (typed or pending or "").strip()
+blocked = sum(
+    1 for event in security_events
+    if event.get("decision") in ("block", "reject")
+)
 
-for msg in st.session_state.messages:
-    render_message(msg)
+successful = sum(
+    1 for event in execution_events
+    if event.get("execution_status") == "success"
+)
 
-if not st.session_state.messages and not text:
-    with st.chat_message("assistant", avatar="🛡️"):
-        st.write(
-            "Hi! I'm INTENTGUARD. Ask me about your stock, orders, sales or "
-            "customers in plain language. I only read data, and I check every "
-            "request before I act."
+failed = sum(
+    1 for event in execution_events
+    if event.get("execution_status") == "failed"
+)
+
+
+# =========================================================
+# 7. SIDEBAR
+# =========================================================
+
+with st.sidebar:
+
+    st.markdown(
+        """
+        <div class="brand">
+            <div class="brand-icon">🛡️</div>
+            <div class="brand-name">INTENTGUARD</div>
+            <div class="brand-caption">
+                AI Business Security Platform
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    st.button(
+        "＋  Start Conversation",
+        key="start_conversation_button",
+        use_container_width=True,
+        type="primary",
+        on_click=open_conversation,
+    )
+
+    if st.session_state.page == "conversation":
+
+        st.button(
+            "＋  New Conversation",
+            key="new_conversation_button",
+            use_container_width=True,
+            on_click=new_conversation,
         )
-    cols = st.columns(len(SUGGESTIONS))
-    for col, suggestion in zip(cols, SUGGESTIONS):
-        col.button(suggestion, on_click=set_pending, args=(suggestion,))
 
-if text:
-    render_user(text)
-    with st.chat_message("assistant", avatar="🛡️"):
+        st.button(
+            "←  Back to Dashboard",
+            key="back_dashboard_button",
+            use_container_width=True,
+            on_click=open_dashboard,
+        )
+
+    st.markdown("---")
+
+    st.markdown(
+        '<div class="section-label">SYSTEM STATUS</div>',
+        unsafe_allow_html=True,
+    )
+
+    # Native Streamlit status card: no HTML content here.
+    with st.container(key="system_status_card"):
+        if db_ok:
+            st.markdown("🟢 **Database connected**")
+            st.caption("Database is available")
+        else:
+            st.markdown("🔴 **Database unavailable**")
+            st.caption("Check your database connection")
+
+    st.markdown(
+        '<div class="section-label">BUSINESS SNAPSHOT</div>',
+        unsafe_allow_html=True,
+    )
+
+    st.metric("Customers", customers)
+    st.metric("Products", products)
+    st.metric("Orders", orders)
+
+    st.markdown("---")
+
+    st.caption("INTENTGUARD")
+    st.caption("Understand your business.")
+    st.caption("Verify before you act.")
+
+
+# =========================================================
+# 8. DASHBOARD PAGE
+# =========================================================
+
+if st.session_state.page == "dashboard":
+
+    # Native Streamlit hero: no raw HTML.
+    with st.container(border=True):
+        st.title("Your business. Under control.")
+        st.markdown(
+            "An intelligent security layer between natural-language "
+            "requests and business data."
+        )
+        st.caption(
+            "🛡️ READ-ONLY ACCESS  •  POLICY CHECKS  •  EXECUTION AUDITING"
+        )
+
+    st.write("")
+
+    # KPI CARDS
+
+    k1, k2, k3, k4 = st.columns(4)
+
+    kpi_data = [
+        ("CUSTOMERS", customers, "Registered customers"),
+        ("PRODUCTS", products, "Available products"),
+        ("APPROVED REQUESTS", allowed, "Recorded security approvals"),
+        ("BLOCKED / REJECTED", blocked, "Recorded security decisions"),
+    ]
+
+    for column, (label, value, note) in zip(
+        [k1, k2, k3, k4],
+        kpi_data,
+    ):
+        with column:
+            st.markdown(
+                f"""
+                <div class="kpi">
+                    <div class="kpi-label">{label}</div>
+                    <div class="kpi-value">{value}</div>
+                    <div class="kpi-note">{note}</div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+
+    st.write("")
+
+    overview_tab, data_tab, activity_tab = st.tabs(
+        [
+            "◈  Overview",
+            "▤  Business Data",
+            "⛨  Security Activity",
+        ]
+    )
+
+    # OVERVIEW
+
+    with overview_tab:
+        left, right = st.columns([1.45, 1])
+
+        with left:
+            st.markdown("### Platform overview")
+            st.caption("Current business and system snapshot")
+
+            if db_ok:
+                st.success("Business database is available.")
+            else:
+                st.error("Database unavailable. Check your database file.")
+
+            st.markdown("#### Security architecture")
+
+            architecture = [
+                ("01", "Request inspection",
+                 "Checks the original user request."),
+                ("02", "AI intent analysis",
+                 "Converts natural language into structured intent."),
+                ("03", "Policy enforcement",
+                 "Rejects unsupported or unsafe operations."),
+                ("04", "Approved query execution",
+                 "Runs registered read-only database queries."),
+                ("05", "Execution audit",
+                 "Records execution outcomes and request IDs."),
+            ]
+
+            for number, title, description in architecture:
+                with st.container(border=True):
+                    col1, col2 = st.columns([1, 8])
+
+                    with col1:
+                        st.markdown(f"### {number}")
+
+                    with col2:
+                        st.markdown(f"**{title}**")
+                        st.caption(description)
+
+        with right:
+            st.markdown("### Execution summary")
+            st.caption("Recorded audit activity")
+
+            st.metric("Successful executions", successful)
+            st.metric("Failed executions", failed)
+            st.metric("Total recorded executions", len(execution_events))
+
+            st.info(
+                "Figures are based on local audit records. "
+                "The JSONL audit file is not tamper-proof."
+            )
+
+    # BUSINESS DATA
+
+    with data_tab:
+        st.markdown("### Business database")
+        st.caption(
+            "Browse a read-only preview of your business records."
+        )
+
+        selected_table = st.selectbox(
+            "Select a database table",
+            TABLES,
+            format_func=lambda value: value.capitalize(),
+        )
+
+        frame = get_table_data(selected_table)
+
+        if not frame.empty:
+            st.write(
+                f"Showing up to 100 records from {selected_table}."
+            )
+            st.dataframe(
+                frame,
+                width="stretch",
+                hide_index=True,
+            )
+        else:
+            st.warning(
+                "No records found or the selected table is unavailable."
+            )
+
+    # SECURITY ACTIVITY
+
+    with activity_tab:
+        st.markdown("### Security and execution audit")
+        st.caption(
+            "Review recorded security decisions and execution outcomes."
+        )
+
+        if not audit_events:
+            st.info(
+                "No audit activity yet. Start a conversation "
+                "to generate the first event."
+            )
+
+        else:
+            event_types = sorted({
+                event.get("event_type", "unknown")
+                for event in audit_events
+            })
+
+            selected_event = st.selectbox(
+                "Filter event type",
+                ["All events"] + event_types,
+            )
+
+            filtered_events = audit_events
+
+            if selected_event != "All events":
+                filtered_events = [
+                    event for event in audit_events
+                    if event.get("event_type") == selected_event
+                ]
+
+            display_rows = []
+
+            for event in reversed(filtered_events):
+                display_rows.append({
+                    "Time": str(event.get("time", "—")),
+                    "Event": str(event.get("event_type", "—")),
+                    "Request ID": str(event.get("request_id", "—")),
+                    "Intent": str(
+                        event.get("intent", event.get("query_id", "—"))
+                    ),
+                    "Decision": str(event.get("decision", "—")),
+                    "Execution": str(
+                        event.get("execution_status", "—")
+                    ),
+                    "Rows": str(event.get("rows_returned", "—")),
+                })
+
+            audit_frame = pd.DataFrame(display_rows).astype(str)
+
+            st.dataframe(
+                audit_frame,
+                width="stretch",
+                hide_index=True,
+            )
+
+            st.caption(
+                f"Displaying {len(display_rows)} recorded events. "
+                "The local JSONL audit file is not tamper-proof."
+            )
+
+        if st.button("↻ Refresh audit activity"):
+            st.rerun()
+
+    st.divider()
+    st.caption("INTENTGUARD · AI Business Security · Dashboard")
+
+
+# =========================================================
+# 9. SEPARATE CONVERSATION PAGE
+# =========================================================
+
+elif st.session_state.page == "conversation":
+
+    st.markdown(
+        """
+        <div class="hero">
+            <div class="hero-title">
+                INTENTGUARD Conversation
+            </div>
+            <div class="hero-sub">
+                Your business assistant. Ask questions, explore data
+                and interact naturally.
+            </div>
+            <div class="hero-tag">
+                🛡️ SECURE BUSINESS ASSISTANCE
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    # WELCOME SCREEN
+
+    if not st.session_state.messages:
+        st.markdown(
+            """
+            <div class="chat-welcome">
+                <h2>Hello! How can I help you today?</h2>
+                <p>
+                    I'm INTENTGUARD, your business assistant.
+                    You can ask me about products, inventory,
+                    sales and customer orders.
+                    You can also start with a simple greeting.
+                </p>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+        st.markdown("### Try asking")
+
+        suggestion_columns = st.columns(2)
+
+        for index, suggestion in enumerate(SUGGESTIONS):
+            with suggestion_columns[index % 2]:
+                st.button(
+                    suggestion,
+                    key=f"chat_suggestion_{index}",
+                    use_container_width=True,
+                    on_click=submit_suggestion,
+                    args=(suggestion,),
+                )
+
+    else:
+        st.markdown("### Your conversation")
+
+    # DISPLAY MESSAGE HISTORY
+
+    for message in st.session_state.messages:
+        with st.chat_message(
+            message["role"],
+            avatar="🛡️" if message["role"] == "assistant" else "👤",
+        ):
+            if message["role"] == "user":
+                st.markdown(message["content"])
+
+            else:
+                outcome = message["outcome"]
+                status = outcome.get("status")
+
+                if status in ("chat", "allow"):
+                    st.markdown(
+                        '<div class="assistant-label">INTENTGUARD</div>',
+                        unsafe_allow_html=True,
+                    )
+
+                    st.markdown(outcome["message"])
+
+                    if (
+                        status == "allow"
+                        and outcome.get("columns") is not None
+                        and outcome.get("rows") is not None
+                    ):
+                        result_frame = pd.DataFrame(
+                            outcome["rows"],
+                            columns=outcome["columns"],
+                        )
+
+                        st.dataframe(
+                            result_frame,
+                            width="stretch",
+                            hide_index=True,
+                        )
+
+                elif status == "block":
+                    st.warning(outcome["message"])
+
+                elif status == "clarify":
+                    st.info(outcome["message"])
+
+                elif status == "reject":
+                    st.info(outcome["message"])
+
+                else:
+                    st.error(
+                        outcome.get(
+                            "message",
+                            "Something went wrong. Please try again.",
+                        )
+                    )
+
+    # CHAT INPUT
+
+    typed_prompt = st.chat_input("Message INTENTGUARD...")
+
+    pending_prompt = st.session_state.pending_prompt
+    st.session_state.pending_prompt = None
+
+    prompt = (typed_prompt or pending_prompt or "").strip()
+
+    if prompt:
+        st.session_state.messages.append({
+            "role": "user",
+            "content": prompt,
+        })
+
         with st.spinner("INTENTGUARD is checking your request..."):
-            outcome = process_request(text)
-        show_outcome(outcome)
-    st.session_state.messages.append({"role": "user", "content": text})
-    st.session_state.messages.append({"role": "assistant", "outcome": outcome})
+            try:
+                outcome = process_request(prompt)
+
+            except Exception as error:
+                print(
+                    f"[INTENTGUARD - APP ERROR] "
+                    f"{type(error).__name__}: {error}"
+                )
+
+                outcome = {
+                    "status": "error",
+                    "message": "Something went wrong. Please try again.",
+                }
+
+        st.session_state.messages.append({
+            "role": "assistant",
+            "outcome": outcome,
+        })
+
+        st.rerun()
+
+    st.divider()
+    st.caption(
+        "INTENTGUARD · Your business data stays protected."
+    )
+
+
+# =========================================================
+# 10. APPLICATION FOOTER
+# =========================================================
+
+st.markdown(
+    f"""
+    <div style="
+        text-align:center;
+        color:#8493A8;
+        font-size:11px;
+        padding:15px;
+    ">
+        INTENTGUARD · AI Business Security ·
+        Local system · {datetime.now().strftime('%d %b %Y')}
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
